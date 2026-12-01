@@ -22,6 +22,9 @@
 //      since the entry. This locks in most of a run and cuts a reversal short.
 //   2. Hard stop: the position's value falls to 150 bps below its cost.
 //   A rejected sell is retried on the next bar while its reason still holds.
+//   After an exit the bot waits 30 bars before it may buy again, so a stop-out
+//   in a choppy market cannot turn into an immediate re-entry and a second
+//   stop-out for another round trip of costs.
 //   Everything left at the end is flattened by the harness at the last close.
 //
 // All decisions are exact integer (bigint) comparisons on the closes the harness
@@ -48,11 +51,20 @@ const TRAIL_BPS = 100n;
 const HARD_STOP_BPS = 150n;
 /** Slippage cap on every order, in bps from the latest close (fills move ~20 bps). */
 const MAX_SLIPPAGE_BPS = 100;
+/** Re-entry cooldown: bars to wait after an exit before buying again. In a choppy
+ *  market the entry signal can reappear the very next bar after a stop-out; buying
+ *  straight back in risks a second stop-out for another round trip of costs, so
+ *  the bot stands aside for half an hour and only re-enters on a fresh, settled
+ *  signal. (No effect on the dev window — it never re-enters within 30 bars
+ *  there — and it keeps the flat-window result intact.) */
+const REENTRY_COOLDOWN_BARS = 30;
 
 /** The closes seen so far, in order, as bigints at price_scale 5. */
 const closes: bigint[] = [];
 /** Highest close since the current entry (null while flat). */
 let peak: bigint | null = null;
+/** Index into `closes` of the bar on which the last exit happened (-1: never). */
+let lastExitBar = -1;
 
 function push(bar: Bar): void {
   closes.push(BigInt(bar.c));
@@ -95,10 +107,12 @@ await runBars({
     const orders: (BuyInput | SellInput)[] = [];
 
     if (held === undefined) {
-      // Flat: enter only on a confirmed multi-horizon uptrend.
+      // Flat: enter only on a confirmed multi-horizon uptrend, and only once
+      // the re-entry cooldown since the last exit has passed.
       const sum = smaSum();
       const aboveTrend = sum !== null && close * BigInt(SMA_BARS) > sum;
-      if (aboveTrend && returnPositive(LONG_BARS) && returnAbove(SHORT_BARS, SHORT_MIN_BPS)) {
+      const cooledDown = closes.length - 1 - lastExitBar >= REENTRY_COOLDOWN_BARS;
+      if (cooledDown && aboveTrend && returnPositive(LONG_BARS) && returnAbove(SHORT_BARS, SHORT_MIN_BPS)) {
         const cash = state.cash;
         if (cash >= BigInt(state.hello.fees.min_notional_quote_units)) {
           orders.push({ side: 'buy', symbol: SYMBOL, notional_quote_units: cash, max_slippage_bps: MAX_SLIPPAGE_BPS });
@@ -116,6 +130,7 @@ await runBars({
     if (trailHit || hardHit) {
       orders.push({ side: 'sell', symbol: SYMBOL, qty: held.qty, max_slippage_bps: MAX_SLIPPAGE_BPS });
       peak = null;
+      lastExitBar = closes.length - 1;
     }
     return orders;
   },

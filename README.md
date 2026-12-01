@@ -1,4 +1,4 @@
-# Four-Hour Regime Trend Follower — cbBTC 24h race bot
+# Rising-Trend Follower with scale-in — cbBTC 24h race bot (v2)
 
 A bot for make.fun `btc-race-24h-20261201-1800`: it trades Coinbase Wrapped BTC
 (CBBTC) against USDC on 1-minute on-chain bars, starting with $1,000 of paper
@@ -8,17 +8,24 @@ money, long only, no leverage.
 
 On 1-minute bars the price is almost all noise (1-min return std ~7 bps, while a
 full round trip costs ~30–40 bps in fee + slippage + pool impact), so the bot
-trades rarely and only when the trend is confirmed on several horizons at once.
+trades at most ONCE per window and only when the trend is confirmed on two
+horizons at once.
 
-**Entry** — all three must hold on a bar's close, while flat:
+**Entry** — all three must hold on a bar's close, while flat, and only once:
 
 1. **Trend:** the close is above the 60-bar simple moving average of closes.
-2. **Regime:** the 240-bar (4-hour) return is positive — the market has been
-   rising for hours, not just bouncing for minutes.
+2. **Rising trend:** the 60-bar average is higher than it was 25 bars ago —
+   the trend itself is climbing, not just the price sitting above a flat
+   average. This fires far earlier than a 4-hour return gate (which needs 240
+   bars) and so catches the move while it is still young.
 3. **Momentum:** the 60-bar (1-hour) return is above +20 bps — the move is
    alive right now, not stale.
 
-Then it buys with all of its cash (one open position, 100% weight).
+Then it buys with HALF of its cash. Once the close rises 160 bps above the
+entry close it adds the remaining cash (one open position, 100% weight). It
+never enters a second time: one trend, one trade, no churning. The scale-in is
+the defence — a false start in a falling market costs half a position, not the
+stack.
 
 **Exit** — either one sells the whole position:
 
@@ -33,21 +40,41 @@ All decisions are exact integer (`bigint`) comparisons on the closes the harness
 sent — no floats, no clock, no randomness, no network — so two runs on the same
 bars produce the same orders byte for byte.
 
-## Verified numbers (dev window, kit grade-local, `--driver process`)
+## Verified numbers (dev window, kit grade-local `--driver process --worktree`,
+two runs byte-identical)
 
 | | |
 |---|---|
-| Net PnL | **+$26.99** (after all fees) |
-| Filled orders | 2 (1 buy + 1 sell) |
-| Max drawdown | 1.2% |
-| Fees paid | ~$0.81 |
+| Net PnL | **+$31.64** (after all fees) |
+| Filled orders | 3 (2 buys + 1 sell) |
+| Max drawdown | 1.22% |
+| Fees paid | $0.81 |
 
-Same rules on the time-reversed window (a 287 bps downtrend): **−$1.48** — the
-bot stays out of the fall. On the detrended (flat) window: **+$2.85**.
+Same rules on the time-reversed window (a 287 bps downtrend): **−$2.43** — a
+false start costs half a position. On the detrended (flat) window: **−$0.42**.
+On a strong-uptrend window (+687 bps): **+$60.28**. Worst across 12 stress
+windows (reversed, flat, shuffled 60/240-min blocks, 2x/0.5x volatility, first
+and second halves, choppy open): **−$4.63**.
 
 For comparison, the kit's house bots on the same dev window: buy-and-hold
 +$25.26, momentum +$29.67, ema-cross −$107.37, adx-momentum −$40.00,
-rsi-bollinger −$14.90.
+rsi-bollinger −$14.90. v1 of this bot made +$26.99 on dev but lost −$13.33 on
+a mild downtrend window and −$170.81 on a shuffled-block window — v2 fixes
+that by entering on the rising average (not a 4-hour gate), trading once, and
+scaling in only after confirmation.
+
+## v1 → v2: what changed and why
+
+- **Entry gate:** the 240-bar return gate is gone. It needed 240 bars, so the
+  bot entered at bar 240 — after the move was mostly done — and it still let
+  the bot buy local tops in flat halves. The 60-bar average rising over 25
+  bars fires at bar ~170 and only when the trend itself is climbing.
+- **One entry, not unlimited re-entries:** v1 re-entered after every stop-out
+  and churned itself to −$13.33 on a mild downtrend and −$170.81 when the
+  trend was shuffled away. v2 takes one trade per window.
+- **Scale-in:** the first buy risks 50% of cash; the rest is added only after
+  the close rises 160 bps above the entry close. A false start therefore costs
+  ~$2.43 in a downtrend instead of ~$5.93 for a full-size false start.
 
 ## Files
 
@@ -61,7 +88,7 @@ rsi-bollinger −$14.90.
 ```sh
 KIT=~/workspace/makefun/btc-race-24h-20261201-1800-kit/btc-race-24h-20261201-1800-kit
 node ~/workspace/tools/node22/bin/node $KIT/cli/makefun.mjs grade-local \
-  --kit $KIT --bot . --driver process --json
+  --kit $KIT --bot . --driver process --worktree --json
 ```
 
 ## License

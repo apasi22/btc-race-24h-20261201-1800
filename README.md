@@ -1,4 +1,4 @@
-# Rising-Trend Follower with scale-in — cbBTC 24h race bot (v2)
+# Rising-Trend Follower, full position — cbBTC 24h race bot (v3)
 
 A bot for make.fun `btc-race-24h-20261201-1800`: it trades Coinbase Wrapped BTC
 (CBBTC) against USDC on 1-minute on-chain bars, starting with $1,000 of paper
@@ -21,11 +21,12 @@ horizons at once.
 3. **Momentum:** the 60-bar (1-hour) return is above +20 bps — the move is
    alive right now, not stale.
 
-Then it buys with HALF of its cash. Once the close rises 160 bps above the
-entry close it adds the remaining cash (one open position, 100% weight). It
-never enters a second time: one trend, one trade, no churning. The scale-in is
-the defence — a false start in a falling market costs half a position, not the
-stack.
+Then it buys with ALL of its cash in one order (full position, one open
+position, 100% weight). It never enters a second time: one trend, one trade,
+no churning. The full position is the user's choice for the highest ceiling:
+a genuine run is caught at full size from the first bar, which lifts the dev
+window from +$31.64 (v2 scale-in) to +$38.81. The trade-off is a false start
+in a falling market costs a full position instead of half.
 
 **Exit** — either one sells the whole position:
 
@@ -45,16 +46,18 @@ two runs byte-identical)
 
 | | |
 |---|---|
-| Net PnL | **+$31.64** (after all fees) |
-| Filled orders | 3 (2 buys + 1 sell) |
+| Net PnL | **+$38.81** (after all fees) |
+| Filled orders | 2 (1 buy + 1 sell) |
 | Max drawdown | 1.22% |
-| Fees paid | $0.81 |
+| Fees paid | $0.82 |
 
-Same rules on the time-reversed window (a 287 bps downtrend): **−$2.43** — a
-false start costs half a position. On the detrended (flat) window: **−$0.42**.
-On a strong-uptrend window (+687 bps): **+$60.28**. Worst across 12 stress
+Same rules on the time-reversed window (a 287 bps downtrend): **−$5.93** — a
+false start costs a full position. On the detrended (flat) window: **+$7.74**.
+On a strong-uptrend window (+687 bps): **+$67.63**. Worst across 12 stress
 windows (reversed, flat, shuffled 60/240-min blocks, 2x/0.5x volatility, first
-and second halves, choppy open): **−$4.63**.
+and second halves, choppy open): **−$10.22** (shuffled 60-min blocks);
+worst excluding shuffled windows: **−$5.93**. Mean over the 10 realistic
+windows: **+$19.76**, positive in 9 of 10.
 
 For comparison, the kit's house bots on the same dev window: buy-and-hold
 +$25.26, momentum +$29.67, ema-cross −$107.37, adx-momentum −$40.00,
@@ -75,6 +78,19 @@ scaling in only after confirmation.
 - **Scale-in:** the first buy risks 50% of cash; the rest is added only after
   the close rises 160 bps above the entry close. A false start therefore costs
   ~$2.43 in a downtrend instead of ~$5.93 for a full-size false start.
+
+## v2 → v3: what changed and why
+
+- **Scale-in removed, full position:** the single entry now commits 100% of
+  cash at once. The user chose the highest ceiling over the safer scale-in:
+  dev rises from +$31.64 to **+$38.81**, the strong-uptrend window from
+  +$60.28 to **+$67.63**, the mean over the 10 realistic stress windows from
+  +$14.57 to **+$19.76** (positive in 9 of 10 instead of 7 of 10). The cost
+  is the worst case: the time-reversed window goes from −$2.43 to **−$5.93**
+  and the shuffled 60-min-block window from −$4.63 to **−$10.22** — one false
+  entry at full size. Everything else is unchanged: same entry gate (SMA60
+  slope 25 + 60m momentum), one entry per window, same trailing/hard stops,
+  same exact-bigint determinism (two grade-local runs byte-identical).
 
 ## Files
 

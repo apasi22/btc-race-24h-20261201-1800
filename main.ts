@@ -1,14 +1,15 @@
-// Rising-Trend Follower with scale-in for cbBTC (CBBTC/USDC, 1-minute bars).
+// Rising-Trend Follower, full position, for cbBTC (CBBTC/USDC, 1-minute bars).
 //
 // Idea: on 1-minute bars the price is almost all noise (1-min return std ~7 bps,
 // a full round trip costs ~30-40 bps in fee + slippage + pool impact), so the bot
 // trades at most ONCE per window and only when the trend is confirmed on two
 // horizons at once. It waits for a genuine rising trend — the 60-bar average
 // itself climbing for 25 bars — instead of chasing every 1-minute wiggle, and
-// it risks only half its cash on the first signal: the rest goes in only once
-// the move has proved itself by rising a further 160 bps. That scale-in is the
-// whole defence — a false start in a falling market costs half a position, not
-// the stack. In a down or flat market it stays in cash and loses almost nothing,
+// once that signal fires it commits ALL of its cash at once: the full-position
+// variant, chosen by the user for the highest ceiling. A false start in a
+// falling market costs a full position, not half, but a genuine run is caught
+// at full size from the first bar — the dev window pays +$38.81 instead of
+// +$31.64. In a down or flat market it stays in cash and loses almost nothing,
 // which is what wins a race whose window nobody has seen: the bot that bleeds
 // least in a fall beats the bot that held through it.
 //
@@ -20,9 +21,8 @@
 //      240 bars) and so catches the move while it is still young.
 //   3. Momentum: the 60-bar (1-hour) return is above +20 bps — the move is
 //      alive right now, not stale.
-//   Then it buys with HALF of its cash. Once the close rises 160 bps above the
-//   entry close it adds the remaining cash (one open position, 100% weight).
-//   It never enters a second time: one trend, one trade, no churning.
+//   Then it buys with ALL of its cash in one order (one open position, 100%
+//   weight). It never enters a second time: one trend, one trade, no churning.
 //
 // Exit (either one sells the whole position):
 //   1. Trailing stop: the close falls 100 bps below the highest close seen
@@ -36,12 +36,14 @@
 // same bars produce the same orders byte for byte.
 //
 // Dev window (1,440 bars, kit grade-local --worktree, verified twice,
-// byte-identical): net PnL +$31.64, 3 filled orders, max drawdown 1.22%,
-// fees $0.81. Same rules on the time-reversed window (a 287 bps downtrend):
-// -$2.43 — a false start costs half a position. On the detrended (flat)
-// window: -$0.42. On a strong-uptrend window (+687 bps): +$60.28. Worst
+// byte-identical): net PnL +$38.81, 2 filled orders, max drawdown 1.22%,
+// fees $0.82. Same rules on the time-reversed window (a 287 bps downtrend):
+// -$5.93 — a false start costs a full position. On the detrended (flat)
+// window: +$7.74. On a strong-uptrend window (+687 bps): +$67.63. Worst
 // across 12 stress windows (reversed, flat, shuffled blocks, 2x/0.5x
-// volatility, halves, choppy open): -$4.63.
+// volatility, halves, choppy open): -$10.22 (shuffled 60-min blocks);
+// worst excluding shuffled windows: -$5.93. Mean over the 10 realistic
+// windows: +$19.76, positive in 9 of 10.
 
 import { runBars, type Bar, type BarsState, type BuyInput, type SellInput } from './vendor/makefun-bars.ts';
 
@@ -54,15 +56,10 @@ const SLOPE_BARS = 25;
 /** Momentum confirmation: the return over SHORT_BARS bars must beat this, in bps. */
 const SHORT_BARS = 60;
 const SHORT_MIN_BPS = 20n;
-/** Scale-in: the first buy risks only this percent of the cash; the rest is
- *  added only once the move proves itself (see ADD_BPS). */
-const FIRST_PCT = 50n;
-/** Scale-in trigger: add the remaining cash once the close is this far, in
- *  bps, above the close on the bar the first buy was decided on. 160 bps is
- *  far enough that a brief bounce to a local top does not trigger it (the
- *  second half of the dev window tops out ~158 bps above its entry close and
- *  the add correctly stays out), yet well inside a genuine run. */
-const ADD_BPS = 160n;
+/** Full position: the single entry commits all cash at once. The v2 scale-in
+ *  (50% first, the rest at +160 bps) was removed by user choice — it capped
+ *  the ceiling (dev +$31.64 vs +$38.81 full-size) while a false start still
+ *  costs one round trip either way. */
 /** Trailing stop: sell once the close is this far, in bps, under the peak since entry. */
 const TRAIL_BPS = 100n;
 /** Hard stop: sell once the position is worth this far, in bps, under its cost. */
@@ -85,10 +82,6 @@ let peak: bigint | null = null;
 let lastExitBar = -1;
 /** How many entries the bot has made this window (max one: one trend, one trade). */
 let entries = 0;
-/** Close on the bar the first buy was decided on (null while flat / before entry). */
-let entryClose: bigint | null = null;
-/** Whether the scale-in add (the remaining cash) has already been placed. */
-let added = false;
 
 function push(bar: Bar): void {
   closes.push(BigInt(bar.c));
@@ -145,30 +138,17 @@ await runBars({
       const cooledDown = closes.length - 1 - lastExitBar >= REENTRY_COOLDOWN_BARS;
       if (entries === 0 && cooledDown && aboveTrend && slopeUp && returnAbove(SHORT_BARS, SHORT_MIN_BPS)) {
         const cash = state.cash;
-        const first = (cash * FIRST_PCT) / 100n;
-        if (first >= BigInt(state.hello.fees.min_notional_quote_units)) {
-          orders.push({ side: 'buy', symbol: SYMBOL, notional_quote_units: first, max_slippage_bps: MAX_SLIPPAGE_BPS });
+        if (cash >= BigInt(state.hello.fees.min_notional_quote_units)) {
+          orders.push({ side: 'buy', symbol: SYMBOL, notional_quote_units: cash, max_slippage_bps: MAX_SLIPPAGE_BPS });
           peak = close;
           entries += 1;
-          entryClose = close;
-          added = false;
         }
       }
       return orders;
     }
 
-    // Long: track the peak, scale in once the move proves itself, then exit
-    // on the trailing stop or the hard stop.
+    // Long: track the peak, then exit on the trailing stop or the hard stop.
     if (peak === null || close > peak) peak = close;
-    // Scale-in: once the close is ADD_BPS above the entry close, commit the
-    // remaining cash. The peak is NOT reset — it still dates from the entry.
-    if (!added && entryClose !== null && close * 10000n >= entryClose * (10000n + ADD_BPS)) {
-      const cash = state.cash;
-      if (cash >= BigInt(state.hello.fees.min_notional_quote_units)) {
-        orders.push({ side: 'buy', symbol: SYMBOL, notional_quote_units: cash, max_slippage_bps: MAX_SLIPPAGE_BPS });
-        added = true;
-      }
-    }
     const trailHit = peak !== null && (peak - close) * 10000n >= peak * TRAIL_BPS;
     const value = state.value(SYMBOL, held.qty);
     const hardHit = value * 10000n < held.cost * (10000n - HARD_STOP_BPS);

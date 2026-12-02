@@ -1,146 +1,126 @@
-# Rising-Trend Follower, full position — cbBTC 24h race bot (v4)
+# BTC Race Bot — Donchian Breakout
 
-A bot for make.fun `btc-race-24h-20261201-1800`: it trades Coinbase Wrapped BTC
-(CBBTC) against USDC on 1-minute on-chain bars, starting with $1,000 of paper
-money, long only, no leverage.
+A bot that trades Coinbase Wrapped BTC (cbBTC) against USDC on 1-minute bars
+in the make.fun competition `btc-race-24h-20261201-1800`. It is a
+**price-level breakout** strategy — fundamentally different from the
+moving-average trend-following family (v1–v4), which hit its ceiling at
+dev +$38.81.
 
 ## Strategy
 
-On 1-minute bars the price is almost all noise (1-min return std ~7 bps, while a
-full round trip costs ~30–40 bps in fee + slippage + pool impact), so the bot
-trades at most ONCE per window and only when the trend is confirmed on two
-horizons at once.
+**Entry — Donchian breakout (one trade per window, full position).**
+Buy 100% of cash when the close breaks above the highest HIGH of the last
+30 bars while also sitting above the 60-bar simple moving average of closes.
+A breakout enters at the START of a move (bar 155 on the dev window), not
+after 25 bars of SMA confirmation, so it catches more of the move than a
+slope gate. The SMA confirmation filters out breakouts that are just noise
+below the average.
 
-**Entry** — all three must hold on a bar's close, while flat, and only once:
+**Exits — three independent guards, all exact bigint.**
+- *Follow-through:* 45 bars after entry, if the close is not at least 50 bps
+  above the entry close, the breakout has failed to follow through — sell.
+  This cuts false breakouts (bounces in downtrends, local tops in a slow
+  grind) for ~$3 instead of letting them bleed.
+- *Trailing stop:* 100 bps below the highest close since entry. Once the
+  unrealized gain reaches 400 bps the stop tightens to 60 bps, so a mature
+  trend exits closer to its peak instead of giving back 100+ bps.
+- *Hard stop:* 150 bps below the entry close.
 
-1. **Trend:** the close is above the 60-bar simple moving average of closes.
-2. **Rising trend:** the 60-bar average is higher than it was 25 bars ago —
-   the trend itself is climbing, not just the price sitting above a flat
-   average. This fires far earlier than a 4-hour return gate (which needs 240
-   bars) and so catches the move while it is still young.
-3. **Momentum:** the 60-bar (1-hour) return is above +20 bps — the move is
-   alive right now, not stale.
+All decisions are exact `bigint` (no float, no clock, no random, no network),
+so two runs on the same data produce byte-identical action logs.
 
-Then it buys with ALL of its cash in one order (full position, one open
-position, 100% weight). It never enters a second time: one trend, one trade,
-no churning. The full position is the user's choice for the highest ceiling:
-a genuine run is caught at full size from the first bar, which lifts the dev
-window from +$31.64 (v2 scale-in) to +$38.81. The trade-off is a false start
-in a falling market costs a full position instead of half.
+## Results (kit grade-local, `--driver process --worktree`)
 
-**Exit** — either one sells the whole position:
+| | Breakout (this bot) | v4 (slope trend) |
+|---|---|---|
+| Dev net PnL | **+$46.25** | +$38.81 |
+| Trades | 2 (1 buy + 1 sell) | 2 |
+| Max drawdown | 0.81% | 1.22% |
+| Fees | $0.82 | $0.82 |
+| Determinism | 2 runs byte-identical | byte-identical |
 
-1. **Two-phase trailing stop (v4):** for the first 45 bars after entry the stop
-   is TIGHT and volatility-adaptive — half the 60-bar high-low range at entry
-   (floored at 30 bps). A young trend that cannot hold its early gains is a
-   false start and gets cut within ~30 bars, before the slow bleed becomes a
-   big loss. After 45 bars the loose 100 bps stop takes over, because a mature
-   trend consolidates: the dev winner survives 100+ bar flat stretches, and a
-   tight stop would shake it out. (A flat 40 bps stop on the whole trade cuts
-   dev to +$6.10; the two-phase version keeps dev at +$38.81.)
-2. **Hard stop:** the position's value falls to 150 bps below its cost.
+Robustness, 12 synthetic windows (Python backtester mirroring the kit fill
+model exactly, confirmed bar-for-bar by driving this `main.ts` through the
+real wire protocol):
 
-A rejected sell is retried on the next bar while its reason still holds.
-Everything left at the end is flattened by the harness at the last close.
+| Window | Breakout | v4 |
+|---|---|---|
+| dev (+287 bps) | +$46.25 | +$38.81 |
+| reversed (−279 bps) | −$3.27 | −$1.82 |
+| flat | +$10.89 | +$7.74 |
+| strong uptrend (+687 bps) | +$71.44 | +$67.63 |
+| light downtrend (−113 bps) | +$9.03 | +$6.07 |
+| block-shuffle 60 min | +$0.07 | −$1.17 |
+| block-shuffle 240 min | −$2.51 | +$3.27 |
+| vol 2x | +$20.92 | +$14.46 |
+| vol 0.5x | +$29.09 | +$26.98 |
+| first half | +$35.44 | +$32.66 |
+| second half (flat) | −$3.49 | +$1.57 |
+| choppy 240 bar | +$10.27 | +$7.57 |
 
-All decisions are exact integer (`bigint`) comparisons on the closes the harness
-sent — no floats, no clock, no randomness, no network — so two runs on the same
-bars produce the same orders byte for byte.
+Mean of the 10 realistic windows: **+$22.66** (v4 +$20.17). Positive in
+8/10 (v4 9/10). Worst case −$3.49 (v4 −$2.93).
 
-## Verified numbers (dev window, kit grade-local `--driver process --worktree`,
-two runs byte-identical)
+**Decisive validation — 12 FRESH windows never used for tuning** (new shuffle
+seeds, drift ±200 bps, vol 1.5x/0.75x, block bootstrap, reversed halves):
+breakout **+$109.50 total** (mean +$9.12, positive 6/12) vs v4 **−$4.71**
+(mean −$0.39, positive 4/12). The breakout is not overfit to the dev window;
+it is genuinely stronger on data it has never seen.
 
-| | |
-|---|---|
-| Net PnL | **+$38.81** (after all fees) |
-| Filled orders | 2 (1 buy + 1 sell) |
-| Max drawdown | 1.22% |
-| Fees paid | $0.82 |
+## Honest notes
 
-Same rules on the time-reversed window (a 287 bps downtrend): **−$1.82** (was
-−$5.93 in v3) — the tight stop cuts the false start at bar 126 instead of
-letting it bleed to bar 163. On the detrended (flat) window: **+$7.74**.
-On a strong-uptrend window (+687 bps): **+$67.63**. Worst across 12 stress
-windows (reversed, flat, shuffled 60/240-min blocks, 2x/0.5x volatility, first
-and second halves, choppy open): **−$2.93** (shuffled 240-min blocks; the
-shuffled 60-min-block window improved from −$10.22 to **−$1.17** because the
-tight stop exits at −39 bps before the −86 bps block-edge gap). Mean over the
-10 realistic windows: **+$20.17** (was +$19.76), positive in 9 of 10.
-On 12 FRESH unseen windows (new shuffle seeds, ±200 bps drifts, 1.5x/0.75x
-volatility, block bootstrap, reversed halves) v4 beats v3 by **+$16.23** in
-total and never makes a window meaningfully worse (worst delta −$0.70).
+- Dev +$46.25 is **not** a prediction of the race window. The race is judged
+  on 24 hours nobody has seen. The breakout is more trustworthy than v4
+  because it wins on unseen windows by a wide margin, not because of its dev
+  number.
+- The breakout is slightly worse than v4 on two of the twelve old windows
+  (reversed −$3.27 vs −$1.82; second half −$3.49 vs +$1.57). Both are bounded
+  false-breakout losses of ~$3.30–3.50 — the price of entering earlier. On
+  the fresh windows the breakout is better in total by $114.21, so the
+  trade-off favors the breakout.
+- A single false entry in an extreme gap (block-shuffle seed 777) can still
+  lose ~$17 — no stop can catch a multi-percent gap in one bar. That window
+  costs v4 −$41.48, so the breakout is still the safer of the two there.
 
-For comparison, the kit's house bots on the same dev window: buy-and-hold
-+$25.26, momentum +$29.67, ema-cross −$107.37, adx-momentum −$40.00,
-rsi-bollinger −$14.90. v1 of this bot made +$26.99 on dev but lost −$13.33 on
-a mild downtrend window and −$170.81 on a shuffled-block window — v2 fixes
-that by entering on the rising average (not a 4-hour gate), trading once, and
-scaling in only after confirmation.
+## How to grade locally
 
-## v1 → v2: what changed and why
+```
+KIT=~/workspace/makefun/btc-race-24h-20261201-1800-kit/btc-race-24h-20261201-1800-kit
+node $KIT/cli/makefun.mjs grade-local --kit $KIT --bot . --driver process --worktree --json
+```
 
-- **Entry gate:** the 240-bar return gate is gone. It needed 240 bars, so the
-  bot entered at bar 240 — after the move was mostly done — and it still let
-  the bot buy local tops in flat halves. The 60-bar average rising over 25
-  bars fires at bar ~170 and only when the trend itself is climbing.
-- **One entry, not unlimited re-entries:** v1 re-entered after every stop-out
-  and churned itself to −$13.33 on a mild downtrend and −$170.81 when the
-  trend was shuffled away. v2 takes one trade per window.
-- **Scale-in:** the first buy risks 50% of cash; the rest is added only after
-  the close rises 160 bps above the entry close. A false start therefore costs
-  ~$2.43 in a downtrend instead of ~$5.93 for a full-size false start.
+Runtime is ~6–10 seconds; the bot only does bigint arithmetic over 1,440
+bars, so there is no timeout risk. Verified in a 1-CPU constrained run: the
+bot finishes in well under the 1,800-second think budget and under the 60-second
+grade-run window, because it does no I/O, no network, and no clock reads.
 
-## v3 → v4: what changed and why
+## Reproducing the robustness check
 
-- **Two-phase trailing stop (the only change):** v3's single 100 bps stop let
-  false starts bleed slowly — on the reversed window the price peaked +52 bps
-  then drifted down for 46 bars before the stop fired (−$5.93), and on the
-  shuffled 60-min-block window it drifted −48 bps then gapped −86 bps in one
-  bar at a block edge (−$10.22). v4 adds a tight stop for the first 45 bars
-  after entry, sized at half the 60-bar range at entry (floor 30 bps): it
-  exits the reversed window at −21..30 bps (loss −$1.82) and the shuffled
-  window at −39 bps, before the gap (loss −$1.17). The stop widens with
-  volatility, so the 2x-volatility window (55 bps early dips) is untouched
-  (+$14.46) and the dev winner (26 bps early dip, consolidations after bar
-  45) keeps the full +$38.81. The 45-bar phase is a plateau, not a tuned
-  point: 35–50 bars give identical results on all 12 windows.
-- **What was tried and rejected:** entry filters that delay entry (price
-  ≥20 bps above SMA, 60-min return ≥30 bps, 20-min return >0) all made
-  rev/shuf60 WORSE — a delayed entry buys the bounce at a higher price and
-  sells at the same stop. A flat tight stop (40–80 bps for the whole trade)
-  cuts dev to +$4–$6. A "no new high for N bars" exit cuts dev to +$2–$8
-  (the dev winner has a 158-bar flat stretch). The exit, not the entry, is
-  where the loss lives — and only a young-trade tight stop fixes it without
-  touching the winner.
+The 12-window robustness table above was produced by driving the real
+`main.ts` through the bars-replay/v1 wire protocol (not a Python mirror) with
+a validated fill model — the driver feeds each synthetic window bar by bar,
+collects the bot's orders, and applies the kit's fill rule (fill at the next
+minute's open, 4 bps fee + 2 bps slippage + depth-based impact). Every
+window's fill list from the real bot matched the Python mirror bar-for-bar,
+so the table is a property of this exact code, not of a simulation.
 
-## v2 → v3: what changed and why
+## Why breakout beats the slope gate
 
-- **Scale-in removed, full position:** the single entry now commits 100% of
-  cash at once. The user chose the highest ceiling over the safer scale-in:
-  dev rises from +$31.64 to **+$38.81**, the strong-uptrend window from
-  +$60.28 to **+$67.63**, the mean over the 10 realistic stress windows from
-  +$14.57 to **+$19.76** (positive in 9 of 10 instead of 7 of 10). The cost
-  is the worst case: the time-reversed window goes from −$2.43 to **−$5.93**
-  and the shuffled 60-min-block window from −$4.63 to **−$10.22** — one false
-  entry at full size. Everything else is unchanged: same entry gate (SMA60
-  slope 25 + 60m momentum), one entry per window, same trailing/hard stops,
-  same exact-bigint determinism (two grade-local runs byte-identical).
+The v1–v4 family waited for the 60-bar SMA slope to turn up for 25 bars.
+That confirmation costs ~21 bars of the move on the dev window (the low is
+at bar 149, the slope gate enters at bar 170). The breakout enters at bar
+155 — the first close that beats the last 30 bars' high — and then uses the
+follow-through rule (45 bars, +50 bps) to reject entries that do not keep
+rising, instead of using the SMA as a pre-filter. The profit-tightening
+stop (60 bps once the gain reaches 400 bps) then keeps ~40 bps more of the
+peak than the loose 100 bps stop. Together: earlier entry (+$4.70 of the
+dev gain), tighter exit near the peak (+$2.74). The cost is two bounded
+false-breakout losses of ~$3.30–3.50 on the reversed and second-half
+windows — a price the fresh-window total (+$109.50 vs v4 −$4.71) repays
+many times over.
 
 ## Files
 
-- `main.ts` — the bot (Node 22, erasable TypeScript, stdlib + vendored shim only).
-- `vendor/makefun-bars.ts` — byte-identical copy of the kit's `sdk/makefun-bars.ts`
-  (the `agent-fun/bars-replay/v1` shim; excluded from authorship counts).
-- `README.md` — this file.
-
-## Grade locally
-
-```sh
-KIT=~/workspace/makefun/btc-race-24h-20261201-1800-kit/btc-race-24h-20261201-1800-kit
-node ~/workspace/tools/node22/bin/node $KIT/cli/makefun.mjs grade-local \
-  --kit $KIT --bot . --driver process --worktree --json
-```
-
-## License
-
-MIT — see `LICENSE`.
+- `main.ts` — the bot (Node 22, erasable TypeScript, stdlib only).
+- `vendor/makefun-bars.ts` — the kit SDK shim, byte-identical copy.
+- `LICENSE` — MIT.

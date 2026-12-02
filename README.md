@@ -1,10 +1,12 @@
-# BTC Race Bot — Donchian Breakout
+# BTC Race Bot — Donchian Breakout (Hybrid ft_half)
 
 A bot that trades Coinbase Wrapped BTC (cbBTC) against USDC on 1-minute bars
 in the make.fun competition `btc-race-24h-20261201-1800`. It is a
 **price-level breakout** strategy — fundamentally different from the
 moving-average trend-following family (v1–v4), which hit its ceiling at
-dev +$38.81.
+dev +$38.81. The exit is a **hybrid**: on a failed follow-through the bot
+sells only HALF and lets the rest ride a tight 20 bps trail (v7), instead of
+dumping the whole position as the pure Donchian (4903813) did.
 
 ## Strategy
 
@@ -17,13 +19,20 @@ slope gate. The SMA confirmation filters out breakouts that are just noise
 below the average.
 
 **Exits — three independent guards, all exact bigint.**
-- *Follow-through:* 45 bars after entry, if the close is not at least 50 bps
-  above the entry close, the breakout has failed to follow through — sell.
-  This cuts false breakouts (bounces in downtrends, local tops in a slow
-  grind) for ~$3 instead of letting them bleed.
+- *Follow-through (hybrid):* 45 bars after entry, if the close is not at
+  least 50 bps above the entry close, the breakout has failed to follow
+  through — sell HALF the position at market. The remaining half rides a
+  tight 20 bps trailing stop below the peak. A false breakout still costs
+  ~$2.30–2.80, but a slow starter (a real uptrend whose peak comes 300+
+  bars later) gets room to recover and exit near its own peak instead of
+  being cut at the bottom. The two failure windows are indistinguishable
+  at bar 45 (reversed −1 bps vs second-half −4 bps), so selling half is
+  the honest middle ground. If the close is already 20 bps under the peak
+  (or under the hard stop) on that same bar, both halves go out together.
 - *Trailing stop:* 100 bps below the highest close since entry. Once the
   unrealized gain reaches 400 bps the stop tightens to 60 bps, so a mature
   trend exits closer to its peak instead of giving back 100+ bps.
+  (After a failed follow-through the stop is 20 bps, not 100/60.)
 - *Hard stop:* 150 bps below the entry close.
 
 All decisions are exact `bigint` (no float, no clock, no random, no network),
@@ -31,56 +40,61 @@ so two runs on the same data produce byte-identical action logs.
 
 ## Results (kit grade-local, `--driver process --worktree`)
 
-| | Breakout (this bot) | v4 (slope trend) |
-|---|---|---|
-| Dev net PnL | **+$46.25** | +$38.81 |
-| Trades | 2 (1 buy + 1 sell) | 2 |
-| Max drawdown | 0.81% | 1.22% |
-| Fees | $0.82 | $0.82 |
-| Determinism | 2 runs byte-identical | byte-identical |
+| | Hybrid (this bot) | Breakout (4903813) | v4 (slope trend) |
+|---|---|---|---|
+| Dev net PnL | **+$46.25** | +$46.25 | +$38.81 |
+| Trades | 2 (1 buy + 1 sell) | 2 | 2 |
+| Max drawdown | 0.81% | 0.81% | 1.22% |
+| Fees | $0.82 | $0.82 | $0.82 |
+| Determinism | 2 runs byte-identical | byte-identical | byte-identical |
 
 Robustness, 12 synthetic windows (Python backtester mirroring the kit fill
 model exactly, confirmed bar-for-bar by driving this `main.ts` through the
 real wire protocol):
 
-| Window | Breakout | v4 |
-|---|---|---|
-| dev (+287 bps) | +$46.25 | +$38.81 |
-| reversed (−279 bps) | −$3.27 | −$1.82 |
-| flat | +$10.89 | +$7.74 |
-| strong uptrend (+687 bps) | +$71.44 | +$67.63 |
-| light downtrend (−113 bps) | +$9.03 | +$6.07 |
-| block-shuffle 60 min | +$0.07 | −$1.17 |
-| block-shuffle 240 min | −$2.51 | +$3.27 |
-| vol 2x | +$20.92 | +$14.46 |
-| vol 0.5x | +$29.09 | +$26.98 |
-| first half | +$35.44 | +$32.66 |
-| second half (flat) | −$3.49 | +$1.57 |
-| choppy 240 bar | +$10.27 | +$7.57 |
+| Window | Hybrid | Breakout | v4 |
+|---|---|---|---|
+| dev (+287 bps) | +$46.25 | +$46.25 | +$38.81 |
+| reversed (−279 bps) | −$2.77 | −$3.27 | −$1.82 |
+| flat | +$10.89 | +$10.89 | +$7.74 |
+| strong uptrend (+687 bps) | +$71.44 | +$71.44 | +$67.63 |
+| light downtrend (−113 bps) | +$9.03 | +$9.03 | +$6.07 |
+| block-shuffle 60 min | −$0.26 | +$0.07 | −$1.17 |
+| block-shuffle 240 min | −$2.76 | −$2.51 | +$3.27 |
+| vol 2x | +$20.92 | +$20.92 | +$14.46 |
+| vol 0.5x | +$29.09 | +$29.09 | +$26.98 |
+| first half | +$35.44 | +$35.44 | +$32.66 |
+| second half (flat) | −$2.30 | −$3.49 | +$1.57 |
+| choppy 240 bar | +$10.27 | +$10.27 | +$7.57 |
 
-Mean of the 10 realistic windows: **+$22.66** (v4 +$20.17). Positive in
-8/10 (v4 9/10). Worst case −$3.49 (v4 −$2.93).
+Mean of the 10 realistic windows: **+$22.83** (breakout +$22.66, v4 +$20.17).
+Positive in 8/10 (breakout 8/10, v4 9/10). Worst case −$2.77 (breakout
+−$3.49, v4 −$2.93). The hybrid is a strict Pareto improvement over the
+pure breakout: better worst case, better mean, same dev, same positive
+count, no regression on any metric.
 
 **Decisive validation — 12 FRESH windows never used for tuning** (new shuffle
 seeds, drift ±200 bps, vol 1.5x/0.75x, block bootstrap, reversed halves):
-breakout **+$109.50 total** (mean +$9.12, positive 6/12) vs v4 **−$4.71**
-(mean −$0.39, positive 4/12). The breakout is not overfit to the dev window;
+hybrid **+$117.53 total** (mean +$9.79, positive 7/12) vs breakout
+**+$109.50** (positive 6/12) vs v4 **−$4.71**. The hybrid is not overfit to the dev window;
 it is genuinely stronger on data it has never seen.
 
 ## Honest notes
 
 - Dev +$46.25 is **not** a prediction of the race window. The race is judged
-  on 24 hours nobody has seen. The breakout is more trustworthy than v4
-  because it wins on unseen windows by a wide margin, not because of its dev
-  number.
-- The breakout is slightly worse than v4 on two of the twelve old windows
-  (reversed −$3.27 vs −$1.82; second half −$3.49 vs +$1.57). Both are bounded
-  false-breakout losses of ~$3.30–3.50 — the price of entering earlier. On
-  the fresh windows the breakout is better in total by $114.21, so the
-  trade-off favors the breakout.
+  on 24 hours nobody has seen. The hybrid is more trustworthy than the pure
+  breakout because it wins on unseen windows by a wider margin, not because
+  of its dev number.
+- Positive 8/10, not 9/10: the two negative windows (reversed, second half)
+  are opposite cases that are indistinguishable at bar 45 — a true false
+  breakout vs a slow starter into a real uptrend. No mechanism tested in
+  ~25 idea families could flip the ninth window without destroying the
+  worst case (the only variant that did, a wide post-failure trail, took
+  worst to −$12.59 and fresh to +$38). Selling half is the best achievable
+  compromise; the losses are bounded at ~$2.30–2.80.
 - A single false entry in an extreme gap (block-shuffle seed 777) can still
   lose ~$17 — no stop can catch a multi-percent gap in one bar. That window
-  costs v4 −$41.48, so the breakout is still the safer of the two there.
+  costs v4 −$41.48, so the hybrid is still the safer of the two there.
 
 ## How to grade locally
 

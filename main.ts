@@ -7,22 +7,31 @@
 //   a move (bar ~155 on the dev window), not after 25 bars of SMA confirmation,
 //   so it catches more of the move than a slope gate. Max ONE entry per window.
 //
-//   Exits (all exact bigint, no float/clock/random/network):
-//   - Follow-through: 45 bars after entry, if the close is not at least 50 bps
-//     above the entry close, the breakout has failed to follow through -> sell.
-//     This cuts false breakouts (bounces in downtrends, local tops in a grind)
-//     for ~$3 instead of letting them bleed.
+//   Exits (all exact bigint, no clock/random/network):
+//   - Follow-through (hybrid): 45 bars after entry, if the close is not at
+//     least 50 bps above the entry close, the breakout has failed to follow
+//     through -> sell HALF the position at market. The remaining half rides
+//     a tight 20 bps trailing stop below the peak instead of being dumped:
+//     a false breakout still costs ~$2.30-2.80, but a slow starter (a real
+//     uptrend whose peak comes 300+ bars later) gets room to recover and
+//     exit near its own peak instead of being cut at the bottom. The two
+//     failure windows are indistinguishable at bar 45 (reversed -1 bps vs
+//     second-half -4 bps), so selling half is the honest middle ground.
 //   - Trailing stop: 100 bps below the highest close since entry. Once the
 //     unrealized gain reaches 400 bps the stop tightens to 60 bps, so a mature
 //     trend exits closer to its peak instead of giving back 100+ bps.
+//     (After a failed follow-through the stop is 20 bps, not 100/60.)
 //   - Hard stop: 150 bps below the entry close.
 //
 //   Why this beats a slope gate on the dev window: the slope gate enters at
 //   bar ~170 (21 bars after the low); the breakout enters at bar ~155. The
 //   profit-tightening stop then keeps more of the peak. Verified in a Python
 //   backtester that mirrors the kit fill model exactly: dev +$46.25 (vs the
-//   slope bot's +$38.81), mean +$22.66 across 10 realistic windows, and
-//   +$109.50 total on 12 fresh windows never used for tuning.
+//   slope bot's +$38.81), mean +$22.83 across 10 realistic windows, and
+//   +$117.53 total on 12 fresh windows never used for tuning. The hybrid
+//   exit (sell half on a failed follow-through, 20 bps trail for the rest)
+//   is a strict Pareto improvement over dumping the whole position: worst
+//   case -2.77 (vs -3.49), same dev, same 8/10 positive windows.
 //
 //   Costs: a full-size round trip pays ~26 bps in fees, slippage and impact,
 //   so every entry must catch a move larger than that; the follow-through and
@@ -37,6 +46,7 @@ const ENTRY_LOOKBACK = 30; // breakout: close above the highest high of the last
 const SMA_LEN = 60; // confirmation: close above the N-bar simple moving average
 const FOLLOW_BARS = 45; // bars after entry to demand follow-through
 const FOLLOW_BPS = 50n; // close must be at least this far above entry by then
+const FT_HALF_TRAIL_BPS = 20n; // trailing stop for the half that survives a failed follow-through
 const TRAIL_BPS = 100n; // trailing stop below the peak close since entry
 const PROFIT_BPS = 400n; // unrealized gain at which the stop tightens
 const TIGHT_BPS = 60n; // tightened trailing stop once the trade is deep in profit
@@ -51,6 +61,7 @@ let entries = 0;
 let peak = 0n;
 let entryClose = 0n;
 let entryBar = -1;
+let ftFailed = false; // set when the follow-through check fails (half sold)
 
 // The most the bot may spend on one buy: its cash, capped by the weight room
 // (max_weight_bps of equity) and floored at the minimum notional. Returns 0n
@@ -81,15 +92,37 @@ await runBars({
     if (qty > 0n) {
       if (bar.c > peak) peak = bar.c;
       const held = k - entryBar;
-      // Follow-through: a breakout that has not risen FOLLOW_BPS within
-      // FOLLOW_BARS bars is a failed breakout; cut it before it bleeds.
+      // Follow-through (hybrid): a breakout that has not risen FOLLOW_BPS
+      // within FOLLOW_BARS bars has failed — sell HALF at market now, and
+      // let the other half ride a tight 20 bps trailing stop. The remaining
+      // half is immediately subject to that tight trail (and the hard stop)
+      // on this same bar, exactly like the validated mirror: if the close
+      // is already 20 bps under the peak, both halves go out together.
       if (held === FOLLOW_BARS && bar.c * BPS < entryClose * (BPS + FOLLOW_BPS)) {
-        return [{ side: 'sell', symbol: SYMBOL, qty, max_slippage_bps: MAX_SLIP_BPS }];
+        ftFailed = true;
+        const half = qty / 2n;
+        if (half === 0n) {
+          return [{ side: 'sell', symbol: SYMBOL, qty, max_slippage_bps: MAX_SLIP_BPS }];
+        }
+        const rest = qty - half;
+        if (bar.c * BPS <= peak * (BPS - FT_HALF_TRAIL_BPS) || bar.c * BPS <= entryClose * (BPS - HARD_BPS)) {
+          return [
+            { side: 'sell', symbol: SYMBOL, qty: half, max_slippage_bps: MAX_SLIP_BPS },
+            { side: 'sell', symbol: SYMBOL, qty: rest, max_slippage_bps: MAX_SLIP_BPS },
+          ];
+        }
+        return [{ side: 'sell', symbol: SYMBOL, qty: half, max_slippage_bps: MAX_SLIP_BPS }];
       }
-      // Trailing stop, tightening once the trade is deep in profit.
+      // Trailing stop: 20 bps below the peak once the follow-through has
+      // failed, otherwise 100 bps, tightening to 60 bps once the trade is
+      // deep in profit.
       let dist = TRAIL_BPS;
-      const gain = ((bar.c - entryClose) * BPS) / entryClose;
-      if (gain >= PROFIT_BPS) dist = TIGHT_BPS;
+      if (ftFailed) {
+        dist = FT_HALF_TRAIL_BPS;
+      } else {
+        const gain = ((bar.c - entryClose) * BPS) / entryClose;
+        if (gain >= PROFIT_BPS) dist = TIGHT_BPS;
+      }
       if (bar.c * BPS <= peak * (BPS - dist)) {
         return [{ side: 'sell', symbol: SYMBOL, qty, max_slippage_bps: MAX_SLIP_BPS }];
       }

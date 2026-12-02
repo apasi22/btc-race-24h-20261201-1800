@@ -1,4 +1,4 @@
-# Rising-Trend Follower, full position — cbBTC 24h race bot (v3)
+# Rising-Trend Follower, full position — cbBTC 24h race bot (v4)
 
 A bot for make.fun `btc-race-24h-20261201-1800`: it trades Coinbase Wrapped BTC
 (CBBTC) against USDC on 1-minute on-chain bars, starting with $1,000 of paper
@@ -30,8 +30,14 @@ in a falling market costs a full position instead of half.
 
 **Exit** — either one sells the whole position:
 
-1. **Trailing stop:** the close falls 100 bps below the highest close seen
-   since the entry.
+1. **Two-phase trailing stop (v4):** for the first 45 bars after entry the stop
+   is TIGHT and volatility-adaptive — half the 60-bar high-low range at entry
+   (floored at 30 bps). A young trend that cannot hold its early gains is a
+   false start and gets cut within ~30 bars, before the slow bleed becomes a
+   big loss. After 45 bars the loose 100 bps stop takes over, because a mature
+   trend consolidates: the dev winner survives 100+ bar flat stretches, and a
+   tight stop would shake it out. (A flat 40 bps stop on the whole trade cuts
+   dev to +$6.10; the two-phase version keeps dev at +$38.81.)
 2. **Hard stop:** the position's value falls to 150 bps below its cost.
 
 A rejected sell is retried on the next bar while its reason still holds.
@@ -51,13 +57,18 @@ two runs byte-identical)
 | Max drawdown | 1.22% |
 | Fees paid | $0.82 |
 
-Same rules on the time-reversed window (a 287 bps downtrend): **−$5.93** — a
-false start costs a full position. On the detrended (flat) window: **+$7.74**.
+Same rules on the time-reversed window (a 287 bps downtrend): **−$1.82** (was
+−$5.93 in v3) — the tight stop cuts the false start at bar 126 instead of
+letting it bleed to bar 163. On the detrended (flat) window: **+$7.74**.
 On a strong-uptrend window (+687 bps): **+$67.63**. Worst across 12 stress
 windows (reversed, flat, shuffled 60/240-min blocks, 2x/0.5x volatility, first
-and second halves, choppy open): **−$10.22** (shuffled 60-min blocks);
-worst excluding shuffled windows: **−$5.93**. Mean over the 10 realistic
-windows: **+$19.76**, positive in 9 of 10.
+and second halves, choppy open): **−$2.93** (shuffled 240-min blocks; the
+shuffled 60-min-block window improved from −$10.22 to **−$1.17** because the
+tight stop exits at −39 bps before the −86 bps block-edge gap). Mean over the
+10 realistic windows: **+$20.17** (was +$19.76), positive in 9 of 10.
+On 12 FRESH unseen windows (new shuffle seeds, ±200 bps drifts, 1.5x/0.75x
+volatility, block bootstrap, reversed halves) v4 beats v3 by **+$16.23** in
+total and never makes a window meaningfully worse (worst delta −$0.70).
 
 For comparison, the kit's house bots on the same dev window: buy-and-hold
 +$25.26, momentum +$29.67, ema-cross −$107.37, adx-momentum −$40.00,
@@ -78,6 +89,29 @@ scaling in only after confirmation.
 - **Scale-in:** the first buy risks 50% of cash; the rest is added only after
   the close rises 160 bps above the entry close. A false start therefore costs
   ~$2.43 in a downtrend instead of ~$5.93 for a full-size false start.
+
+## v3 → v4: what changed and why
+
+- **Two-phase trailing stop (the only change):** v3's single 100 bps stop let
+  false starts bleed slowly — on the reversed window the price peaked +52 bps
+  then drifted down for 46 bars before the stop fired (−$5.93), and on the
+  shuffled 60-min-block window it drifted −48 bps then gapped −86 bps in one
+  bar at a block edge (−$10.22). v4 adds a tight stop for the first 45 bars
+  after entry, sized at half the 60-bar range at entry (floor 30 bps): it
+  exits the reversed window at −21..30 bps (loss −$1.82) and the shuffled
+  window at −39 bps, before the gap (loss −$1.17). The stop widens with
+  volatility, so the 2x-volatility window (55 bps early dips) is untouched
+  (+$14.46) and the dev winner (26 bps early dip, consolidations after bar
+  45) keeps the full +$38.81. The 45-bar phase is a plateau, not a tuned
+  point: 35–50 bars give identical results on all 12 windows.
+- **What was tried and rejected:** entry filters that delay entry (price
+  ≥20 bps above SMA, 60-min return ≥30 bps, 20-min return >0) all made
+  rev/shuf60 WORSE — a delayed entry buys the bounce at a higher price and
+  sells at the same stop. A flat tight stop (40–80 bps for the whole trade)
+  cuts dev to +$4–$6. A "no new high for N bars" exit cuts dev to +$2–$8
+  (the dev winner has a 158-bar flat stretch). The exit, not the entry, is
+  where the loss lives — and only a young-trade tight stop fixes it without
+  touching the winner.
 
 ## v2 → v3: what changed and why
 
